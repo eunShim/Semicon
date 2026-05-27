@@ -33,7 +33,6 @@ from interlock.fab_catalog import (
     build_full_registry,
     build_full_kb,
     INTERLOCK_CODES,
-    CODE_TO_SENSORS,
     relevant_sensor_for,
     SENSOR_GROUPS,
     group_for_sensor,
@@ -47,7 +46,7 @@ from dashboard_pages import (
 from dashboard_roadmap import page_roadmap
 
 
-DASHBOARD_VERSION = "0.6.1"
+DASHBOARD_VERSION = "0.6.2"
 
 
 # ============================================================================
@@ -282,16 +281,27 @@ def render_sidebar(agent: InterlockAgent):
     eq = agent.registry.get(eq_id)
     st.sidebar.caption(f"Tool type: `{eq.tool_type}` · 센서 {len(eq.sensor_specs)}개")
 
-    code = st.sidebar.selectbox("Interlock code", all_interlock_codes(agent), key="code_selector")
+    # Only show codes whose rule can actually fire on this equipment
+    all_codes = all_interlock_codes(agent)
+    applicable_codes = [c for c in all_codes if relevant_sensor_for(c, eq) is not None]
+
+    if not applicable_codes:
+        st.sidebar.error(f"⚠️ `{eq_id}`에 적용 가능한 인터락 코드가 없습니다 (카탈로그 누락)")
+        return eq_id, all_codes[0] if all_codes else None, {}, False
+
+    # If previously selected code is no longer applicable on the new equipment, reset
+    current_code = st.session_state.get("code_selector")
+    if current_code not in applicable_codes:
+        st.session_state["code_selector"] = applicable_codes[0]
+
+    code = st.sidebar.selectbox(
+        "Interlock code",
+        applicable_codes,
+        key="code_selector",
+        help=f"`{eq_id}`에 발화 가능한 코드만 표시: {len(applicable_codes)} / 전체 {len(all_codes)}",
+    )
     relevant = relevant_sensor_for(code, eq)
-    if relevant is None:
-        candidates = CODE_TO_SENSORS.get(code, [])
-        st.sidebar.warning(
-            f"⚠️ `{code}` 적용 가능 센서({', '.join(candidates) or '?'})가 `{eq_id}`에 없음 → "
-            "다른 설비를 선택하거나 결과가 UNKNOWN일 수 있음"
-        )
-    else:
-        st.sidebar.success(f"✓ 적용 센서: `{relevant}`")
+    st.sidebar.success(f"✓ 적용 센서: `{relevant}`")
 
     with st.sidebar.expander(f"센서 값 입력 ({len(eq.sensor_specs)}개)", expanded=False):
         pass  # we'll render directly to sidebar below for visibility
