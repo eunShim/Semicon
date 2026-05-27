@@ -42,9 +42,10 @@ from dashboard_pages import (
     page_history,
     page_knowledge,
 )
+from dashboard_roadmap import page_roadmap
 
 
-DASHBOARD_VERSION = "0.4.0"
+DASHBOARD_VERSION = "0.5.0"
 
 
 CODE_TO_SENSOR = {
@@ -396,11 +397,12 @@ def main():
     if do_diagnose:
         submit_event(agent, eq_id, code, sensor_values)
 
-    tab1, tab2, tab3, tab4 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "🏠 Overview",
         "🔬 Diagnose (XAI)",
         "📜 History",
         "📚 Knowledge",
+        "🗺️ Roadmap (5-yr)",
     ])
     with tab1:
         page_overview(agent)
@@ -410,6 +412,8 @@ def main():
         page_history(agent)
     with tab4:
         page_knowledge(agent)
+    with tab5:
+        page_roadmap(agent)
 
 
 if __name__ == "__main__":
