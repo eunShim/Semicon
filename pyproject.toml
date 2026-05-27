@@ -24,6 +24,10 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = []
+dashboard = [
+    "streamlit>=1.30",
+    "pandas>=2.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["interlock*"]

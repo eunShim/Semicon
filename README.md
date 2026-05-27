@@ -47,6 +47,7 @@ semicon/
 │   └── test_agent.py
 ├── .github/workflows/ci.yml    # push/PR 시 자동 테스트
 ├── demo.py                     # 종단간 시연 (Phase 1~3)
+├── dashboard.py                # Streamlit 대시보드 UI
 ├── pyproject.toml              # 패키지 메타데이터
 ├── .gitignore
 └── README.md
@@ -63,18 +64,40 @@ semicon/
 ### 실행
 
 ```bash
-# 데모 실행
+# 데모 실행 (콘솔)
 python demo.py
 
 # 테스트 실행
 python -m unittest discover tests -v
+
+# 대시보드 실행 (Streamlit UI)
+pip install -e ".[dashboard]"
+streamlit run dashboard.py
 ```
 
 ### 패키지로 설치 (선택)
 
 ```bash
-pip install -e .
+pip install -e .                 # 코어만
+pip install -e ".[dashboard]"    # 대시보드 포함
 ```
+
+---
+
+## 대시보드 화면
+
+`streamlit run dashboard.py` 실행 시 브라우저에 다음이 표시됩니다:
+
+- 상단 KPI: Rolling Accuracy, Drift 상태, 등록 설비/규칙 수
+- 사이드바: 설비/인터락 코드 선택, 센서 값 입력, **진단 실행** 또는 **심각/정상** 빠른 시나리오 버튼
+- 메인:
+  - 최신 진단 카드 (verdict 색상 코딩 + 신뢰도 + 자연어 설명)
+  - 센서 z-score 막대 차트
+  - 발화한 규칙 목록
+  - 엔지니어 피드백 버튼 (실제 GENUINE / NUISANCE) — 클릭 시 통계 모델이 즉시 학습
+- 하단:
+  - 최근 진단 기록 테이블
+  - Rolling Accuracy 추이 차트
 
 ---
 
