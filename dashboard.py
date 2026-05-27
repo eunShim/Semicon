@@ -7,12 +7,10 @@ Architecture:
     dashboard.py         — entry, page routing, sidebar event form, state init
     dashboard_xai.py     — pure XAI compute helpers
     dashboard_pages.py   — page renderers (Overview / Diagnose / History / Knowledge)
+    dashboard_roadmap.py — 5-year roadmap demo tab
 
-Pages:
-    🏠 Overview   — fab status, equipment cards, alerts, accuracy trend
-    🔬 Diagnose   — event input + rich XAI panels
-    📜 History    — filterable diagnosis log + CSV export
-    📚 Knowledge  — rule list with fire-rate and accuracy
+Equipment + sensor + rule catalog is now sourced from interlock.fab_catalog
+(10 tool types, 30+ sensors, 25 interlock codes, 25 rules).
 """
 
 from __future__ import annotations
@@ -25,16 +23,20 @@ from interlock import (
     Verdict,
     SensorReading,
     InterlockEvent,
-    SensorSpec,
-    EquipmentSpec,
-    EquipmentRegistry,
-    KnowledgeBase,
-    CallableRule,
     Feedback,
     RuleBasedClassifier,
     StatisticalClassifier,
     EnsembleClassifier,
     InterlockAgent,
+)
+from interlock.fab_catalog import (
+    build_full_registry,
+    build_full_kb,
+    INTERLOCK_CODES,
+    CODE_TO_SENSORS,
+    relevant_sensor_for,
+    SENSOR_GROUPS,
+    group_for_sensor,
 )
 from dashboard_pages import (
     page_overview,
@@ -45,121 +47,17 @@ from dashboard_pages import (
 from dashboard_roadmap import page_roadmap
 
 
-DASHBOARD_VERSION = "0.5.0"
-
-
-CODE_TO_SENSOR = {
-    "PRESS_HIGH": "chamber_pressure",
-    "TEMP_OOR": "temperature",
-    "HUMID_HIGH": "humidity",
-    "RF_FAULT": "rf_power",
-    "FLOW_LOW": "gas_flow",
-    "VAC_LEAK": "vacuum_level",
-}
+DASHBOARD_VERSION = "0.6.0"
 
 
 # ============================================================================
 # Agent setup
 # ============================================================================
 
-def _make_hard_limit_rule(sensor_name: str, near_threshold: float = 0.5):
-    def f(event, equipment):
-        v = event.sensor(sensor_name)
-        spec = equipment.spec_for(sensor_name)
-        if v is None or spec is None:
-            return None, ""
-        if v > spec.hard_max:
-            return Verdict.GENUINE, f"{sensor_name}={v:.2f} > hard_max {spec.hard_max}"
-        if v < spec.hard_min:
-            return Verdict.GENUINE, f"{sensor_name}={v:.2f} < hard_min {spec.hard_min}"
-        if abs(v - spec.nominal) < spec.sigma * near_threshold:
-            return Verdict.NUISANCE, f"{sensor_name}={v:.2f} ≈ nominal {spec.nominal}"
-        return None, ""
-    return f
-
-
-def _make_zscore_rule(sensor_name: str, genuine_z: float = 4.0, nuisance_z: float = 1.0):
-    def f(event, equipment):
-        v = event.sensor(sensor_name)
-        spec = equipment.spec_for(sensor_name)
-        if v is None or spec is None or spec.sigma == 0:
-            return None, ""
-        z = (v - spec.nominal) / spec.sigma
-        if abs(z) > genuine_z:
-            return Verdict.GENUINE, f"{sensor_name} z={z:+.1f} (extreme)"
-        if abs(z) < nuisance_z:
-            return Verdict.NUISANCE, f"{sensor_name} z={z:+.1f} (within {nuisance_z}σ)"
-        return None, ""
-    return f
-
-
 def build_agent() -> InterlockAgent:
-    reg = EquipmentRegistry()
-    reg.register(EquipmentSpec(
-        equipment_id="ETCH-01",
-        tool_type="etcher",
-        sensor_specs={
-            "chamber_pressure": SensorSpec("chamber_pressure", 10.0,   1.0,    0.0,    20.0),
-            "temperature":      SensorSpec("temperature",      200.0,  5.0,    100.0,  400.0),
-            "humidity":         SensorSpec("humidity",         35.0,   5.0,    0.0,    60.0),
-            "rf_power":         SensorSpec("rf_power",         1500.0, 50.0,   1000.0, 2000.0),
-            "gas_flow":         SensorSpec("gas_flow",         50.0,   5.0,    10.0,   100.0),
-        },
-    ))
-    reg.register(EquipmentSpec(
-        equipment_id="CVD-07",
-        tool_type="cvd",
-        sensor_specs={
-            "chamber_pressure": SensorSpec("chamber_pressure", 2.0,   0.2,   0.0,   5.0),
-            "temperature":      SensorSpec("temperature",      450.0, 10.0,  300.0, 700.0),
-            "humidity":         SensorSpec("humidity",         15.0,  3.0,   0.0,   30.0),
-            "gas_flow":         SensorSpec("gas_flow",         200.0, 20.0,  50.0,  400.0),
-            "vacuum_level":     SensorSpec("vacuum_level",     5.0,   0.5,   0.0,   10.0),
-        },
-    ))
-
-    kb = KnowledgeBase()
-    kb.add(CallableRule(
-        rule_id="R-PRESS-001",
-        description="압력 hard limit 초과 = genuine; nominal ±0.5σ = nuisance",
-        interlock_codes=("PRESS_HIGH",),
-        rule_func=_make_hard_limit_rule("chamber_pressure"),
-    ))
-    kb.add(CallableRule(
-        rule_id="R-TEMP-001",
-        description="온도 4σ 초과 = genuine; 1σ 이내 = nuisance",
-        interlock_codes=("TEMP_OOR",),
-        rule_func=_make_zscore_rule("temperature"),
-    ))
-    kb.add(CallableRule(
-        rule_id="R-HUMID-001",
-        description="습도 hard limit 초과 (수분 침투) = genuine",
-        interlock_codes=("HUMID_HIGH",),
-        rule_func=_make_hard_limit_rule("humidity"),
-    ))
-    kb.add(CallableRule(
-        rule_id="R-RF-001",
-        description="RF 출력 3σ 초과 = genuine; 1σ 이내 = nuisance (etcher 전용)",
-        applies_to_tool="etcher",
-        interlock_codes=("RF_FAULT",),
-        rule_func=_make_zscore_rule("rf_power", genuine_z=3.0, nuisance_z=1.0),
-    ))
-    kb.add(CallableRule(
-        rule_id="R-FLOW-001",
-        description="가스 유량 hard_min 미달 = genuine (공급 부족)",
-        interlock_codes=("FLOW_LOW",),
-        rule_func=_make_hard_limit_rule("gas_flow"),
-    ))
-    kb.add(CallableRule(
-        rule_id="R-VAC-001",
-        description="진공도 hard limit 초과 = genuine (진공 누설, cvd 전용)",
-        applies_to_tool="cvd",
-        interlock_codes=("VAC_LEAK",),
-        rule_func=_make_hard_limit_rule("vacuum_level"),
-    ))
-
     return InterlockAgent(
-        reg, kb,
+        build_full_registry(),
+        build_full_kb(),
         EnsembleClassifier([
             (RuleBasedClassifier(), 1.0),
             (StatisticalClassifier(), 1.0),
@@ -171,16 +69,23 @@ def build_agent() -> InterlockAgent:
 # Warmup — populates DriftMonitor + StatisticalClassifier + K-NN history
 # ============================================================================
 
-def warmup_agent(agent: InterlockAgent, n: int = 80, mistake_rate: float = 0.18, seed: int = 42):
+def warmup_agent(agent: InterlockAgent, n: int = 200, mistake_rate: float = 0.18, seed: int = 42):
     rng = random.Random(seed)
 
     valid_pairs = []
     for eq in agent.registry.all():
-        for rule in agent.kb.all():
-            if rule.applies_to_tool and rule.applies_to_tool != eq.tool_type:
+        for code in INTERLOCK_CODES:
+            if relevant_sensor_for(code, eq) is None:
                 continue
-            for code in rule.interlock_codes:
+            applicable = agent.kb.applicable(
+                InterlockEvent("probe", eq.equipment_id, "S", 0, code, ()),
+                eq,
+            )
+            if applicable:
                 valid_pairs.append((eq, code))
+
+    if not valid_pairs:
+        return [], []
 
     accuracy_series = []
     events_history = []
@@ -188,18 +93,23 @@ def warmup_agent(agent: InterlockAgent, n: int = 80, mistake_rate: float = 0.18,
     for i in range(n):
         eq, code = rng.choice(valid_pairs)
         is_truly_genuine = rng.random() < 0.5
-        relevant = CODE_TO_SENSOR.get(code)
+        relevant = relevant_sensor_for(code, eq)
 
         sensors = []
         for sname, spec in eq.sensor_specs.items():
             if is_truly_genuine and sname == relevant:
-                val = spec.hard_max * rng.uniform(1.05, 1.3)
+                # Push relevant sensor outside hard limits
+                if rng.random() < 0.5:
+                    val = spec.hard_max * (1.05 + rng.random() * 0.25)
+                else:
+                    span = spec.hard_max - spec.hard_min
+                    val = spec.hard_min - rng.random() * span * 0.1
             else:
                 val = rng.gauss(spec.nominal, spec.sigma * 0.4)
             sensors.append(SensorReading(sname, val))
 
         event = InterlockEvent(
-            event_id=f"HIST-{i:03d}",
+            event_id=f"HIST-{i:04d}",
             equipment_id=eq.equipment_id,
             recipe_step="WARMUP",
             timestamp=time.time() - (n - i) * 30,
@@ -227,7 +137,7 @@ def warmup_agent(agent: InterlockAgent, n: int = 80, mistake_rate: float = 0.18,
             "feedback": truth.value,
             "source": "warmup",
         })
-        if i % 4 == 0:
+        if i % 8 == 0:
             accuracy_series.append(agent.health()["rolling_accuracy"])
 
     accuracy_series.append(agent.health()["rolling_accuracy"])
@@ -289,7 +199,7 @@ def _scenario_callback(kind: str):
     if eq is None:
         return
     rng = random.Random()
-    relevant = CODE_TO_SENSOR.get(code, "")
+    relevant = relevant_sensor_for(code, eq)
 
     values: dict = {}
     for sname, spec in eq.sensor_specs.items():
@@ -298,7 +208,10 @@ def _scenario_callback(kind: str):
         elif kind == "normal":
             val = float(spec.nominal)
         elif kind == "borderline":
-            val = float(spec.nominal + spec.sigma * rng.uniform(2.0, 3.5)) if sname == relevant else float(spec.nominal)
+            val = (
+                float(spec.nominal + spec.sigma * rng.uniform(2.0, 3.5))
+                if sname == relevant else float(spec.nominal)
+            )
         else:
             val = float(rng.gauss(spec.nominal, spec.sigma * 2.0))
         st.session_state[f"sensor_{eq_id}_{sname}"] = val
@@ -308,8 +221,39 @@ def _scenario_callback(kind: str):
 
 
 # ============================================================================
-# Sidebar event input form
+# Sidebar event input form (sensor-rich)
 # ============================================================================
+
+def _render_sensor_inputs(eq_id: str, sensor_specs: dict) -> dict:
+    """Group sensors by category, render number_input for each, return dict."""
+    # Group sensors
+    grouped: dict = {}
+    for sname in sensor_specs:
+        grouped.setdefault(group_for_sensor(sname), []).append(sname)
+
+    values: dict = {}
+    group_order = [g for g, _ in SENSOR_GROUPS] + ["기타"]
+    for group_name in group_order:
+        if group_name not in grouped:
+            continue
+        st.sidebar.markdown(f"**▸ {group_name}**")
+        for sname in sorted(grouped[group_name]):
+            spec = sensor_specs[sname]
+            key = f"sensor_{eq_id}_{sname}"
+            # Choose step that gives reasonable granularity
+            step = max(abs(spec.sigma) / 5, 1e-6)
+            values[sname] = st.sidebar.number_input(
+                sname,
+                value=float(st.session_state.get(key, spec.nominal)),
+                min_value=float(spec.hard_min - abs(spec.sigma) * 5),
+                max_value=float(spec.hard_max + abs(spec.sigma) * 5),
+                step=float(step),
+                format="%.4g",
+                key=key,
+                help=f"nominal={spec.nominal:g} ± {spec.sigma:g}σ, hard=[{spec.hard_min:g}, {spec.hard_max:g}]",
+            )
+    return values
+
 
 def render_sidebar(agent: InterlockAgent):
     st.sidebar.header("📡 이벤트 입력")
@@ -317,28 +261,24 @@ def render_sidebar(agent: InterlockAgent):
     equipment_ids = [e.equipment_id for e in agent.registry.all()]
     eq_id = st.sidebar.selectbox("설비", equipment_ids, key="equipment_selector")
     eq = agent.registry.get(eq_id)
-    st.sidebar.caption(f"Tool type: `{eq.tool_type}` · sensors: {len(eq.sensor_specs)}")
+    st.sidebar.caption(f"Tool type: `{eq.tool_type}` · 센서 {len(eq.sensor_specs)}개")
 
     code = st.sidebar.selectbox("Interlock code", all_interlock_codes(agent), key="code_selector")
-    relevant = CODE_TO_SENSOR.get(code, "")
-    if relevant and relevant not in eq.sensor_specs:
-        st.sidebar.warning(f"⚠️ `{relevant}` 센서가 `{eq_id}`에 없음 → 규칙 미발화 가능")
+    relevant = relevant_sensor_for(code, eq)
+    if relevant is None:
+        candidates = CODE_TO_SENSORS.get(code, [])
+        st.sidebar.warning(
+            f"⚠️ `{code}` 적용 가능 센서({', '.join(candidates) or '?'})가 `{eq_id}`에 없음 → "
+            "다른 설비를 선택하거나 결과가 UNKNOWN일 수 있음"
+        )
+    else:
+        st.sidebar.success(f"✓ 적용 센서: `{relevant}`")
 
-    with st.sidebar.expander("센서 값", expanded=True):
-        sensor_values: dict = {}
-        for sname, spec in eq.sensor_specs.items():
-            key = f"sensor_{eq_id}_{sname}"
-            sensor_values[sname] = st.number_input(
-                sname,
-                value=float(st.session_state.get(key, spec.nominal)),
-                min_value=float(spec.hard_min - spec.sigma * 5),
-                max_value=float(spec.hard_max * 2),
-                step=float(spec.sigma / 5),
-                format="%.3f",
-                key=key,
-                help=f"nominal={spec.nominal} ± {spec.sigma}σ, hard=[{spec.hard_min}, {spec.hard_max}]",
-            )
+    with st.sidebar.expander(f"센서 값 입력 ({len(eq.sensor_specs)}개)", expanded=False):
+        pass  # we'll render directly to sidebar below for visibility
+    sensor_values = _render_sensor_inputs(eq_id, eq.sensor_specs)
 
+    st.sidebar.divider()
     diagnose = st.sidebar.button("🔬 진단 실행", type="primary", use_container_width=True)
 
     st.sidebar.markdown("**시나리오 빠른 입력**")
@@ -387,7 +327,11 @@ def main():
     agent: InterlockAgent = st.session_state.agent
 
     st.title("🔬 Semiconductor Interlock Analysis Dashboard")
-    st.caption("AI-agent-based real-time verdict · Explainable AI · Continual learning")
+    st.caption(
+        f"AI-agent · Explainable AI · Continual learning · "
+        f"{len(agent.registry.all())} equipment / {len(INTERLOCK_CODES)} interlock codes / "
+        f"{len(agent.kb.all())} rules"
+    )
 
     render_kpi_bar(agent)
     st.divider()
