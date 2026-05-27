@@ -47,7 +47,7 @@ from dashboard_pages import (
 from dashboard_roadmap import page_roadmap
 
 
-DASHBOARD_VERSION = "0.6.0"
+DASHBOARD_VERSION = "0.6.1"
 
 
 # ============================================================================
@@ -203,17 +203,20 @@ def _scenario_callback(kind: str):
 
     values: dict = {}
     for sname, spec in eq.sensor_specs.items():
-        if kind == "severe":
-            val = float(spec.hard_max * 1.2) if sname == relevant else float(spec.nominal)
+        lo, hi = _sensor_input_bounds(spec)
+        if kind == "severe" and sname == relevant:
+            # Push just past hard_max (definitely triggers hard-limit rule)
+            val = spec.hard_max + max(abs(spec.sigma) * 0.5, abs(spec.hard_max) * 0.05, 1e-6)
         elif kind == "normal":
             val = float(spec.nominal)
-        elif kind == "borderline":
-            val = (
-                float(spec.nominal + spec.sigma * rng.uniform(2.0, 3.5))
-                if sname == relevant else float(spec.nominal)
-            )
-        else:
+        elif kind == "borderline" and sname == relevant:
+            val = float(spec.nominal + spec.sigma * rng.uniform(2.0, 3.5))
+        elif kind == "random":
             val = float(rng.gauss(spec.nominal, spec.sigma * 2.0))
+        else:
+            val = float(spec.nominal)
+
+        val = float(max(lo, min(hi, val)))  # clamp to widget bounds
         st.session_state[f"sensor_{eq_id}_{sname}"] = val
         values[sname] = val
 
@@ -224,9 +227,23 @@ def _scenario_callback(kind: str):
 # Sidebar event input form (sensor-rich)
 # ============================================================================
 
+def _sensor_input_bounds(spec):
+    """Compute generous input bounds that fit any scenario value."""
+    span = max(abs(spec.hard_max - spec.hard_min), abs(spec.sigma) * 10, 1e-9)
+    lo = min(
+        spec.hard_min - span * 0.3,
+        spec.nominal - abs(spec.sigma) * 10,
+    )
+    hi = max(
+        spec.hard_max + span * 0.3,
+        spec.hard_max * 1.5 if spec.hard_max > 0 else spec.hard_max * 0.5,
+        spec.nominal + abs(spec.sigma) * 10,
+    )
+    return float(lo), float(hi)
+
+
 def _render_sensor_inputs(eq_id: str, sensor_specs: dict) -> dict:
     """Group sensors by category, render number_input for each, return dict."""
-    # Group sensors
     grouped: dict = {}
     for sname in sensor_specs:
         grouped.setdefault(group_for_sensor(sname), []).append(sname)
@@ -240,13 +257,15 @@ def _render_sensor_inputs(eq_id: str, sensor_specs: dict) -> dict:
         for sname in sorted(grouped[group_name]):
             spec = sensor_specs[sname]
             key = f"sensor_{eq_id}_{sname}"
-            # Choose step that gives reasonable granularity
-            step = max(abs(spec.sigma) / 5, 1e-6)
+            lo, hi = _sensor_input_bounds(spec)
+            # Initialize once via session_state to avoid the "value + key" warning.
+            if key not in st.session_state:
+                st.session_state[key] = float(spec.nominal)
+            step = max(abs(spec.sigma) / 5, 1e-9)
             values[sname] = st.sidebar.number_input(
                 sname,
-                value=float(st.session_state.get(key, spec.nominal)),
-                min_value=float(spec.hard_min - abs(spec.sigma) * 5),
-                max_value=float(spec.hard_max + abs(spec.sigma) * 5),
+                min_value=lo,
+                max_value=hi,
                 step=float(step),
                 format="%.4g",
                 key=key,

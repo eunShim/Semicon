@@ -48,19 +48,48 @@ def page_overview(agent: InterlockAgent):
 
     summaries = equipment_summaries(agent, history)
 
-    cols = st.columns(len(summaries))
-    for col, s in zip(cols, summaries):
-        with col:
-            verdict_str = s["last_verdict"] or "—"
-            emoji = VERDICT_BADGE.get(verdict_str, ("", "", ""))[0]
-            st.markdown(f"### `{s['equipment_id']}`")
-            st.caption(f"tool: `{s['tool_type']}` · sensors: {s['sensor_count']}")
-            st.metric("총 이벤트", s["total_events"])
-            sub = st.columns(3)
-            sub[0].metric("🚨 GEN", s["genuine_count"])
-            sub[1].metric("✅ NUI", s["nuisance_count"])
-            sub[2].metric("❓ UNK", s["unknown_count"])
-            st.caption(f"최근: {emoji} `{verdict_str}` ({s['last_event_id'] or '—'})")
+    # Fab-wide KPIs
+    total_events = sum(s["total_events"] for s in summaries)
+    total_genuine = sum(s["genuine_count"] for s in summaries)
+    total_nuisance = sum(s["nuisance_count"] for s in summaries)
+    active_eqs = sum(1 for s in summaries if s["total_events"] > 0)
+    kpi = st.columns(4)
+    kpi[0].metric("총 이벤트", total_events)
+    kpi[1].metric("🚨 Genuine", total_genuine)
+    kpi[2].metric("✅ Nuisance", total_nuisance)
+    kpi[3].metric("활성 설비", f"{active_eqs} / {len(summaries)}")
+
+    st.divider()
+
+    # Equipment cards — 4 per row, bordered, compact
+    st.markdown("#### 설비별 활동 (최근 워밍업 + 수동 진단 합산)")
+
+    # Sort: most active first
+    sorted_summaries = sorted(summaries, key=lambda s: -s["total_events"])
+    ROW_SIZE = 4
+    for i in range(0, len(sorted_summaries), ROW_SIZE):
+        row = sorted_summaries[i:i + ROW_SIZE]
+        cols = st.columns(ROW_SIZE)
+        for col, s in zip(cols, row):
+            with col:
+                with st.container(border=True):
+                    verdict_str = s["last_verdict"] or "—"
+                    emoji = VERDICT_BADGE.get(verdict_str, ("·", "", ""))[0]
+
+                    st.markdown(f"**`{s['equipment_id']}`**")
+                    st.caption(f"`{s['tool_type']}` · {s['sensor_count']} sensors")
+
+                    if s["total_events"] > 0:
+                        ev = s["total_events"]
+                        gen_pct = s["genuine_count"] / ev if ev else 0
+                        st.markdown(
+                            f"📊 {ev}건 · 🚨 {s['genuine_count']} · "
+                            f"✅ {s['nuisance_count']} · ❓ {s['unknown_count']}"
+                        )
+                        st.progress(min(gen_pct, 1.0), text=f"Genuine 비율 {gen_pct:.0%}")
+                        st.caption(f"최근: {emoji} `{verdict_str}`")
+                    else:
+                        st.caption("(이벤트 없음)")
 
     st.divider()
 
